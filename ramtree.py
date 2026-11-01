@@ -24,6 +24,27 @@ def processes():
             yield int(pid), int(ppid), int(rss), path
 
 
+def arguments():
+    """{pid: full command line}. Separate ps call since comm paths contain spaces and can't be split from args."""
+    out = subprocess.run(["ps", "-axo", "pid=,args="], capture_output=True, text=True, check=True).stdout
+    return {int(pid): args for pid, args in (line.split(None, 1) for line in out.splitlines() if " " in line.strip())}
+
+
+def role(args):
+    """What a Chromium/Electron helper does, from its --type flags; "" for anything else."""
+    t = re.search(r"--type=(\S+)", args)
+    if not t:
+        return ""
+    if "--extension-process" in args:
+        return "extension"
+    if t.group(1) == "renderer":
+        return "tab / window"
+    if t.group(1) == "gpu-process":
+        return "graphics (GPU)"
+    sub = re.search(r"--utility-sub-type=([^.\s]+)", args)
+    return f"{sub.group(1)} service" if sub else t.group(1)
+
+
 def owner(path):
     # First ".app" in the path is the owning app: /Applications/Slack.app/.../Slack Helper (Renderer).app/...
     m = re.search(r"([^/]+)\.app(/|$)", path)
@@ -53,9 +74,12 @@ def grouped():
     """[(app, [(rss_kb, pid, name), ...]), ...] sorted by total RAM, biggest first."""
     apps = defaultdict(list)
     me = os.getpid()
+    args = arguments()
     for pid, ppid, rss, path in processes():
         if pid != me:
-            apps[owner(path)].append((rss, pid, os.path.basename(path)))
+            r = role(args.get(pid, ""))
+            name = os.path.basename(path) + (f" · {r}" if r else "")
+            apps[owner(path)].append((rss, pid, name))
     return sorted(apps.items(), key=lambda kv: -sum(p[0] for p in kv[1]))
 
 
