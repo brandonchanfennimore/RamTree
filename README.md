@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="RAMTree icon: a green tree growing from a stick of RAM">
+
 # RAMTree
 
 **See which apps are using your Mac's memory, live, as a circle or as bars.**
