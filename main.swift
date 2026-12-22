@@ -1,4 +1,4 @@
-// RAMTree: see which apps use this Mac's memory as a live circle or bar chart.
+// RAMTree: see which apps use this Mac's memory as a live circle or as bars.
 //
 // Build:       ./build.sh
 // Self-check:  ~/Applications/RAMTree.app/Contents/MacOS/RAMTree --test
@@ -280,7 +280,7 @@ struct Slice {
     let name: String, size: Int64, color: NSColor, opens: Bool, labelColor: NSColor
 }
 
-/// The chart: a ring, or the same slices as one long bar. It redraws only when the pointer moves onto a different slice.
+/// The chart, as a circle or as bars. It redraws only when the pointer moves onto a different slice.
 final class RingView: NSView {
     var slices: [Slice] = [], total: Int64 = 0, centre: Int64 = 0, title = "", canGoBack = false
     var asBar = false { didSet { if asBar != oldValue { needsDisplay = true } } }
@@ -290,7 +290,10 @@ final class RingView: NSView {
 
     private var radius: CGFloat { min(bounds.width, bounds.height) / 2 - 4 }
     private var hole: CGFloat { radius * 0.575 }
-    private var strip: NSRect { NSRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48)) }
+
+    // Bars: a heading, then one row per slice with its name above its bar.
+    private let heading: CGFloat = 64
+    private var rowHeight: CGFloat { min(46, (bounds.height - heading) / CGFloat(max(slices.count, 1))) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -298,68 +301,63 @@ final class RingView: NSView {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow], owner: self))
     }
 
-    private func polar(_ inWindow: NSPoint) -> (slice: Int?, inHole: Bool) {
-        let p = convert(inWindow, from: nil)
-        if asBar { return (strip.contains(p) && strip.width > 0 ? slice(at: p.x / strip.width) : nil, false) }
+    private func hit(inWindow p: NSPoint) -> (slice: Int?, inHole: Bool) { hit(convert(p, from: nil)) }
+    func hit(_ p: NSPoint) -> (slice: Int?, inHole: Bool) {
+        if asBar {
+            let row = Int(((p.y - heading) / rowHeight).rounded(.down))
+            return (bounds.contains(p) && slices.indices.contains(row) ? row : nil, false)
+        }
         let x = p.x - bounds.midX, y = p.y - bounds.midY, d = hypot(x, y)
         guard d > hole && d < radius && total > 0 else { return (nil, d <= hole) }
         var angle = atan2(x, -y) / (2 * .pi)
         if angle < 0 { angle += 1 }
-        return (slice(at: angle), false)
-    }
-    /// The slice at a fraction (0..<1) of the way through the total.
-    func slice(at fraction: Double) -> Int? {
-        var left = Int64(fraction * Double(total))
+        var left = Int64(angle * Double(total))
         for (i, s) in slices.enumerated() where s.size > 0 {
             left -= s.size
-            if left < 0 { return i }
+            if left < 0 { return (i, false) }
         }
-        return nil
+        return (nil, false)
     }
     /// The slices moved under a still pointer, so look again.
-    func updateHover() { if hover != nil, let window { onHover(polar(window.mouseLocationOutsideOfEventStream).slice) } }
+    func updateHover() { if hover != nil, let window { onHover(hit(inWindow: window.mouseLocationOutsideOfEventStream).slice) } }
     override func mouseMoved(with event: NSEvent) {
-        let at = polar(event.locationInWindow)
+        let at = hit(inWindow: event.locationInWindow)
         let clickable = at.slice.map { slices[$0].opens } ?? (at.inHole && canGoBack)
         (clickable ? NSCursor.pointingHand : .arrow).set()
         if at.slice != hover { onHover(at.slice) }
     }
     override func mouseExited(with event: NSEvent) { NSCursor.arrow.set(); onHover(nil) }
     override func mouseUp(with event: NSEvent) {
-        let at = polar(event.locationInWindow)
+        let at = hit(inWindow: event.locationInWindow)
         if let i = at.slice { if slices[i].opens { onOpen(i) } } else if at.inHole && canGoBack { onBack() }
     }
 
-    override func draw(_ dirty: NSRect) { asBar ? drawBar() : drawRing() }
+    override func draw(_ dirty: NSRect) { if asBar { drawBars() } else { drawRing() } }
 
-    private func drawBar() {
-        let s = hover.map { slices[$0] }
-        let head = NSMutableAttributedString(string: sizeText(s?.size ?? centre), attributes: style(30, .labelColor, bold: true))
-        head.append(NSAttributedString(string: "  " + (s.map { "\($0.name) · \(percentText($0.size, total))" } ?? title),
-                                       attributes: style(13, .secondaryLabelColor)))
-        head.draw(in: NSRect(x: 0, y: 0, width: bounds.width, height: 40))
-
-        NSGraphicsContext.saveGraphicsState()
-        defer { NSGraphicsContext.restoreGraphicsState() }
-        NSBezierPath(roundedRect: strip, xRadius: 8, yRadius: 8).addClip()
-        if total == 0 {
-            freeColor.setFill()
-            strip.fill()
-        }
-        var x = strip.minX
-        for (i, s) in slices.enumerated() where s.size > 0 {
-            let w = strip.width * Double(s.size) / Double(total)
-            s.color.withAlphaComponent(hover == nil || hover == i ? 1 : 0.35).setFill()
-            // A gap of 2 between slices, but never so wide that a thin slice disappears.
-            NSRect(x: x, y: strip.minY, width: x + w < strip.maxX - 1 ? max(1, w - 2) : w, height: strip.height).fill()
-            let percent = "\(Int((Double(s.size) / Double(total) * 100).rounded()))%" as NSString, name = s.name as NSString
-            let nameStyle = style(12, s.labelColor), named = name.size(withAttributes: nameStyle).width + 20 < w
-            if w > 44 {
-                percent.draw(in: NSRect(x: x + 10, y: strip.midY - (named ? 17 : 8), width: w - 12, height: 17),
-                             withAttributes: style(13, s.labelColor, bold: true))
+    private func drawBars() {
+        let w = bounds.width, valueWidth: CGFloat = 80, thick = min(16, rowHeight - 20)
+        (sizeText(centre) as NSString).draw(in: NSRect(x: 0, y: 0, width: w, height: 36), withAttributes: style(28, .labelColor, bold: true))
+        (title as NSString).draw(in: NSRect(x: 0, y: 36, width: w, height: 18), withAttributes: style(13, .secondaryLabelColor))
+        let largest = Double(max(slices.map(\.size).max() ?? 0, 1))
+        for (i, s) in slices.enumerated() {
+            let y = heading + CGFloat(i) * rowHeight, length = max(2, (w - valueWidth) * Double(s.size) / largest)
+            (s.name as NSString).draw(in: NSRect(x: 0, y: y, width: w - 60, height: 17), withAttributes: style(13, .labelColor))
+            if hover == i {
+                (percentText(s.size, total) as NSString).draw(in: NSRect(x: w - 60, y: y, width: 60, height: 17),
+                                                              withAttributes: style(13, .secondaryLabelColor, align: .right))
             }
-            if named { name.draw(in: NSRect(x: x + 10, y: strip.midY + 1, width: w - 12, height: 16), withAttributes: nameStyle) }
-            x += w
+            s.color.withAlphaComponent(hover == nil || hover == i ? 1 : 0.35).setFill()
+            // Rounded at the end, square at the baseline.
+            let bar = NSRect(x: 0, y: y + 18, width: length, height: thick), r = min(4, length / 2, thick / 2)
+            let shape = NSBezierPath()
+            shape.move(to: bar.origin)
+            shape.appendArc(from: NSPoint(x: bar.maxX, y: bar.minY), to: NSPoint(x: bar.maxX, y: bar.maxY), radius: r)
+            shape.appendArc(from: NSPoint(x: bar.maxX, y: bar.maxY), to: NSPoint(x: bar.minX, y: bar.maxY), radius: r)
+            shape.line(to: NSPoint(x: bar.minX, y: bar.maxY))
+            shape.close()
+            shape.fill()
+            (sizeText(s.size) as NSString).draw(in: NSRect(x: length + 8, y: bar.midY - 8, width: valueWidth - 8, height: 16),
+                                                withAttributes: style(12, .secondaryLabelColor))
         }
     }
 
@@ -409,7 +407,6 @@ final class RowView: NSView {
     static let name = style(14, .labelColor), link = style(14, .controlAccentColor), path = style(12, .secondaryLabelColor)
     static let size = style(14, .labelColor, align: .right), percent = style(12, .secondaryLabelColor, align: .right)
     var item: Item?, pathText = "", percentText = "", color = restColor
-    var share: Double?  // length of the row's own bar compared to the biggest item; nil: no bar
     var lit = false { didSet { if lit != oldValue { needsDisplay = true } } }
     override var isFlipped: Bool { true }
 
@@ -421,12 +418,7 @@ final class RowView: NSView {
         }
         color.setFill()
         NSBezierPath(roundedRect: NSRect(x: 10, y: 10, width: 12, height: 12), xRadius: 3, yRadius: 3).fill()
-        let right: CGFloat = 90, room = bounds.width - 32 - right - 20, w = share == nil ? room : min(320, room * 0.45)
-        if let share {
-            let track = NSRect(x: 32 + w + 16, y: 19, width: room - w - 16, height: 10)
-            NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(2, track.width * share), height: track.height),
-                         xRadius: 4, yRadius: 4).fill()
-        }
+        let right: CGFloat = 90, w = bounds.width - 32 - right - 20
         (item.name as NSString).draw(in: NSRect(x: 32, y: 6, width: w, height: 19), withAttributes: item.opens ? Self.link : Self.name)
         (pathText as NSString).draw(in: NSRect(x: 32, y: 26, width: w, height: 16), withAttributes: Self.path)
         let x = bounds.width - right - 10
@@ -470,7 +462,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     let root = RootView(), ring = RingView(), list = ListView(), scroll = NSScrollView(), crumbs = NSPathControl()
     lazy var back = NSButton(title: "Back", target: self, action: #selector(goBack))
     lazy var quitButton = NSButton(title: "Quit…", target: self, action: #selector(quitSelected))
-    lazy var views = NSSegmentedControl(labels: ["Circle", "Bar"], trackingMode: .selectOne, target: self, action: #selector(pickView))
+    lazy var views = NSSegmentedControl(labels: ["Circle", "Bars"], trackingMode: .selectOne, target: self, action: #selector(pickView))
     lazy var help = NSButton(title: "How Memory Is Measured", target: self, action: #selector(showHelp))
 
     let sampler = Sampler()
@@ -558,7 +550,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         menu("RAMTree", [("About RAMTree", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
                          ("Hide RAMTree", #selector(NSApplication.hide(_:)), "h"),
                          ("Quit RAMTree", #selector(NSApplication.terminate(_:)), "q")])
-        menu("View", [("Show as Circle", #selector(showCircle), "1"), ("Show as Bar", #selector(showBar), "2"), ("Back", #selector(goBack), "["), ("Refresh Now", #selector(refreshNow), "r")])
+        menu("View", [("Show as Circle", #selector(showCircle), "1"), ("Show as Bars", #selector(showBars), "2"), ("Back", #selector(goBack), "["), ("Refresh Now", #selector(refreshNow), "r")])
         menu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Close", #selector(NSWindow.performClose(_:)), "w")])
         NSApp.mainMenu = bar
     }
@@ -566,7 +558,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         switch item.action {
         case #selector(goBack): return trail.count > 1
         case #selector(showCircle): item.state = asBar ? .off : .on; return true
-        case #selector(showBar): item.state = asBar ? .on : .off; return true
+        case #selector(showBars): item.state = asBar ? .on : .off; return true
         case #selector(quitRow):
             let x = self.item(list.clickedRow)
             item.title = x.map { $0.procs.isEmpty ? "Quit…" : "Quit \($0.name)…" } ?? "Quit…"
@@ -583,19 +575,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         crumbs.frame = NSRect(x: 100, y: 16, width: w - 100 - 402, height: 24)
         views.frame = NSRect(x: w - pad - 220 - 142, y: 14, width: 130, height: 28)
         let side = min(480, w * 0.42), body = h - 56 - 52
-        if asBar {
-            ring.frame = NSRect(x: pad, y: 56, width: w - pad * 2, height: 104)
-            scroll.frame = NSRect(x: pad, y: 172, width: w - pad * 2, height: body - 116)
-        } else {
-            ring.frame = NSRect(x: pad, y: 56, width: side, height: min(side, body))
-            scroll.frame = NSRect(x: pad + side + 24, y: 56, width: w - side - 24 - pad * 2, height: body)
-        }
+        ring.frame = NSRect(x: pad, y: 56, width: side, height: asBar ? body : min(side, body))
+        scroll.frame = NSRect(x: pad + side + 24, y: 56, width: w - side - 24 - pad * 2, height: body)
         help.frame = NSRect(x: pad, y: h - 40, width: 200, height: 28)
     }
 
     @objc func pickView() { setView(bar: views.selectedSegment == 1) }
     @objc func showCircle() { setView(bar: false) }
-    @objc func showBar() { setView(bar: true) }
+    @objc func showBars() { setView(bar: true) }
     func setView(bar: Bool) {
         asBar = bar
         if sample == nil { UserDefaults.standard.set(bar, forKey: "asBar") }
@@ -756,7 +743,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         v.identifier = id
         (v.item, v.pathText, v.percentText) = (x, x.path, percentText(x.size, total))
         v.color = row < colored ? slices[row].color : restColor
-        v.share = asBar ? Double(x.size) / Double(max(1, items.first?.size ?? 1)) : nil
         v.lit = row == litRow
         v.needsDisplay = true
         v.setAccessibilityElement(true)
@@ -856,9 +842,13 @@ func test() {
     check(s.children(.app("/Applications/Helium.app"))?.count == 2 && s.children(.app("/gone.app")) == nil, "app view")
 
     let chart = RingView()
-    chart.slices = [60, 0, 40].map { Slice(name: "", size: $0, color: restColor, opens: false, labelColor: .white) }
-    chart.total = 100
-    check([0, 0.59, 0.61, 0.99, 1].map { chart.slice(at: $0) } == [0, 0, 2, 2, nil], "slice under the pointer")
+    chart.frame = NSRect(x: 0, y: 0, width: 400, height: 400)
+    chart.slices = [60, 40].map { Slice(name: "", size: $0, color: restColor, opens: false, labelColor: .white) }
+    (chart.total, chart.asBar) = (100, true)
+    check(chart.hit(NSPoint(x: 5, y: 70)).slice == 0 && chart.hit(NSPoint(x: 5, y: 115)).slice == 1, "bar hit test")
+    check(chart.hit(NSPoint(x: 5, y: 10)).slice == nil && chart.hit(NSPoint(x: 5, y: 300)).slice == nil, "bar hit outside rows")
+    chart.asBar = false
+    check(chart.hit(NSPoint(x: 350, y: 200)).slice == 0 && chart.hit(NSPoint(x: 50, y: 190)).slice == 1, "circle hit test")
 
     // A real child process: found with its arguments, not touched when its identity differs, then quit.
     let child = Process()

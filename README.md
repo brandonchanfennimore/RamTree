@@ -1,6 +1,6 @@
 # RAMTree
 
-**See which apps are using your Mac's memory, live, as a circle or a bar.**
+**See which apps are using your Mac's memory, live, as a circle or as bars.**
 
 RAMTree is a small native macOS app. It adds up every helper process under the app it belongs to, so a browser with dozens of processes shows up as one number. Click an app to see what is inside it, and quit what you don't need.
 
@@ -22,7 +22,7 @@ RAMTree is a small native macOS app. It adds up every helper process under the a
 ## Features
 
 - **Grouped by app.** Helper processes count towards the app that contains them.
-- **Two views of the same data.** Switch between a circle and a bar at any time.
+- **Two views of the same data.** Switch between a circle and bars at any time.
 - **Look inside.** Open an app to see its processes, or open "macOS and system" to see what the system uses.
 - **Readable helper names.** Chromium and Electron helpers are labelled by what they do: tab / window, extension, graphics (GPU), network service.
 - **Quit from the list.** RAMTree always asks first.
@@ -32,7 +32,7 @@ RAMTree is a small native macOS app. It adds up every helper process under the a
 
 ## Two views
 
-Use the **Circle / Bar** switch at the top of the window, or press <kbd>⌘1</kbd> and <kbd>⌘2</kbd>. RAMTree remembers your choice.
+Use the **Circle / Bars** switch at the top of the window, or press <kbd>⌘1</kbd> and <kbd>⌘2</kbd>. RAMTree remembers your choice.
 
 ### Circle
 
@@ -40,15 +40,15 @@ A ring with the total in the middle, and the list beside it. It is good for seei
 
 ![Circle view](docs/circle.png)
 
-### Bar
+### Bars
 
-One long bar across the window, and a list where every row has a bar of its own. The row bars all start at the same place, which makes similar sizes easier to compare.
+One bar for each of the largest items, with its name above and its size at the end, and the list beside it. All bars start at the same place, which makes similar sizes easier to compare. Point at a bar to see its percentage.
 
-![Bar view: one segmented bar on top, with a bar for each app below](docs/bar.png)
+![Bars view: one bar for each app, with a list beside them](docs/bar.png)
 
 In dark mode:
 
-![Bar view in dark mode](docs/bar-dark.png)
+![Bars view in dark mode](docs/bar-dark.png)
 
 ### Inside an app
 
@@ -81,16 +81,16 @@ To uninstall, delete `~/Applications/RAMTree.app`.
 
 | To do this | Do this |
 | --- | --- |
-| Switch views | Use the **Circle / Bar** switch, or <kbd>⌘1</kbd> / <kbd>⌘2</kbd> |
-| See the size of a slice | Point at it |
-| Open an app or group | Click its slice or its row (names in blue can be opened) |
-| Open the small items | Click the last, gray slice |
+| Switch views | Use the **Circle / Bars** switch, or <kbd>⌘1</kbd> / <kbd>⌘2</kbd> |
+| See details of a slice or bar | Point at it |
+| Open an app or group | Click its slice, bar or row (names in blue can be opened) |
+| Open the small items | Click the last, gray slice or bar |
 | Go back | Click **Back**, the middle of the circle, or the path at the top, or press <kbd>⌘[</kbd> |
 | Quit an app or process | Right-click its row and choose **Quit**, or select it and use the button at the top right |
 | Find an app on disk | Right-click its row and choose **Show in Finder** |
 | Refresh now | Press <kbd>⌘R</kbd> |
 
-The seven largest items get colors. The rest share one gray slice.
+The seven largest items get colors. The rest share one gray slice or bar.
 
 ## How memory is measured
 
@@ -120,7 +120,7 @@ python3 ramviz.py
 
 These scripts measure *resident* memory, which counts shared memory once for every process that uses it. Their numbers will differ from the Mac app's.
 
-The Circle / Bar switch is only in the Mac app. The browser dashboard always uses bars.
+The Circle / Bars switch is only in the Mac app. The browser dashboard always uses bars.
 
 ## Privacy and safety
 
@@ -135,6 +135,7 @@ The Circle / Bar switch is only in the Mac app. The browser dashboard always use
 | --- | --- |
 | `main.swift` | The whole Mac app |
 | `build.sh` | Builds and signs the app |
+| `AppIcon.svg`, `AppIcon.icns` | The app icon: drawing, and the file the app uses |
 | `ramtree.py` | Terminal version |
 | `ramviz.py` | Browser version |
 | `test_ramtree.py` | Checks for the Python code |
