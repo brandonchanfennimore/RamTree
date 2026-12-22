@@ -1,8 +1,9 @@
-// RAMTree: see which apps use this Mac's memory as a live circular chart.
+// RAMTree: see which apps use this Mac's memory as a live circle or bar chart.
 //
 // Build:       ./build.sh
 // Self-check:  ~/Applications/RAMTree.app/Contents/MacOS/RAMTree --test
 // Text only:   ... --list
+// README art:  ... --screenshots docs   (made-up sample data, not your apps)
 //
 // Nothing is quit unless you confirm it, and nothing is sent anywhere.
 import AppKit
@@ -279,15 +280,17 @@ struct Slice {
     let name: String, size: Int64, color: NSColor, opens: Bool, labelColor: NSColor
 }
 
-/// The ring. It redraws only when the pointer moves onto a different slice.
+/// The chart: a ring, or the same slices as one long bar. It redraws only when the pointer moves onto a different slice.
 final class RingView: NSView {
     var slices: [Slice] = [], total: Int64 = 0, centre: Int64 = 0, title = "", canGoBack = false
+    var asBar = false { didSet { if asBar != oldValue { needsDisplay = true } } }
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var onHover: (Int?) -> Void = { _ in }, onOpen: (Int) -> Void = { _ in }, onBack: () -> Void = {}
     override var isFlipped: Bool { true }
 
     private var radius: CGFloat { min(bounds.width, bounds.height) / 2 - 4 }
     private var hole: CGFloat { radius * 0.575 }
+    private var strip: NSRect { NSRect(x: 0, y: 48, width: bounds.width, height: max(0, bounds.height - 48)) }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -297,16 +300,21 @@ final class RingView: NSView {
 
     private func polar(_ inWindow: NSPoint) -> (slice: Int?, inHole: Bool) {
         let p = convert(inWindow, from: nil)
+        if asBar { return (strip.contains(p) && strip.width > 0 ? slice(at: p.x / strip.width) : nil, false) }
         let x = p.x - bounds.midX, y = p.y - bounds.midY, d = hypot(x, y)
         guard d > hole && d < radius && total > 0 else { return (nil, d <= hole) }
         var angle = atan2(x, -y) / (2 * .pi)
         if angle < 0 { angle += 1 }
-        var left = Int64(angle * Double(total))
+        return (slice(at: angle), false)
+    }
+    /// The slice at a fraction (0..<1) of the way through the total.
+    func slice(at fraction: Double) -> Int? {
+        var left = Int64(fraction * Double(total))
         for (i, s) in slices.enumerated() where s.size > 0 {
             left -= s.size
-            if left < 0 { return (i, false) }
+            if left < 0 { return i }
         }
-        return (nil, false)
+        return nil
     }
     /// The slices moved under a still pointer, so look again.
     func updateHover() { if hover != nil, let window { onHover(polar(window.mouseLocationOutsideOfEventStream).slice) } }
@@ -322,7 +330,40 @@ final class RingView: NSView {
         if let i = at.slice { if slices[i].opens { onOpen(i) } } else if at.inHole && canGoBack { onBack() }
     }
 
-    override func draw(_ dirty: NSRect) {
+    override func draw(_ dirty: NSRect) { asBar ? drawBar() : drawRing() }
+
+    private func drawBar() {
+        let s = hover.map { slices[$0] }
+        let head = NSMutableAttributedString(string: sizeText(s?.size ?? centre), attributes: style(30, .labelColor, bold: true))
+        head.append(NSAttributedString(string: "  " + (s.map { "\($0.name) · \(percentText($0.size, total))" } ?? title),
+                                       attributes: style(13, .secondaryLabelColor)))
+        head.draw(in: NSRect(x: 0, y: 0, width: bounds.width, height: 40))
+
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSBezierPath(roundedRect: strip, xRadius: 8, yRadius: 8).addClip()
+        if total == 0 {
+            freeColor.setFill()
+            strip.fill()
+        }
+        var x = strip.minX
+        for (i, s) in slices.enumerated() where s.size > 0 {
+            let w = strip.width * Double(s.size) / Double(total)
+            s.color.withAlphaComponent(hover == nil || hover == i ? 1 : 0.35).setFill()
+            // A gap of 2 between slices, but never so wide that a thin slice disappears.
+            NSRect(x: x, y: strip.minY, width: x + w < strip.maxX - 1 ? max(1, w - 2) : w, height: strip.height).fill()
+            let percent = "\(Int((Double(s.size) / Double(total) * 100).rounded()))%" as NSString, name = s.name as NSString
+            let nameStyle = style(12, s.labelColor), named = name.size(withAttributes: nameStyle).width + 20 < w
+            if w > 44 {
+                percent.draw(in: NSRect(x: x + 10, y: strip.midY - (named ? 17 : 8), width: w - 12, height: 17),
+                             withAttributes: style(13, s.labelColor, bold: true))
+            }
+            if named { name.draw(in: NSRect(x: x + 10, y: strip.midY + 1, width: w - 12, height: 16), withAttributes: nameStyle) }
+            x += w
+        }
+    }
+
+    private func drawRing() {
         let c = NSPoint(x: bounds.midX, y: bounds.midY), mid = (radius + hole) / 2
         if total == 0 {
             let ring = NSBezierPath(ovalIn: NSRect(x: c.x - mid, y: c.y - mid, width: mid * 2, height: mid * 2))
@@ -368,6 +409,7 @@ final class RowView: NSView {
     static let name = style(14, .labelColor), link = style(14, .controlAccentColor), path = style(12, .secondaryLabelColor)
     static let size = style(14, .labelColor, align: .right), percent = style(12, .secondaryLabelColor, align: .right)
     var item: Item?, pathText = "", percentText = "", color = restColor
+    var share: Double?  // length of the row's own bar compared to the biggest item; nil: no bar
     var lit = false { didSet { if lit != oldValue { needsDisplay = true } } }
     override var isFlipped: Bool { true }
 
@@ -379,7 +421,12 @@ final class RowView: NSView {
         }
         color.setFill()
         NSBezierPath(roundedRect: NSRect(x: 10, y: 10, width: 12, height: 12), xRadius: 3, yRadius: 3).fill()
-        let right: CGFloat = 90, w = bounds.width - 32 - right - 20
+        let right: CGFloat = 90, room = bounds.width - 32 - right - 20, w = share == nil ? room : min(320, room * 0.45)
+        if let share {
+            let track = NSRect(x: 32 + w + 16, y: 19, width: room - w - 16, height: 10)
+            NSBezierPath(roundedRect: NSRect(x: track.minX, y: track.minY, width: max(2, track.width * share), height: track.height),
+                         xRadius: 4, yRadius: 4).fill()
+        }
         (item.name as NSString).draw(in: NSRect(x: 32, y: 6, width: w, height: 19), withAttributes: item.opens ? Self.link : Self.name)
         (pathText as NSString).draw(in: NSRect(x: 32, y: 26, width: w, height: 16), withAttributes: Self.path)
         let x = bounds.width - right - 10
@@ -423,6 +470,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     let root = RootView(), ring = RingView(), list = ListView(), scroll = NSScrollView(), crumbs = NSPathControl()
     lazy var back = NSButton(title: "Back", target: self, action: #selector(goBack))
     lazy var quitButton = NSButton(title: "Quit…", target: self, action: #selector(quitSelected))
+    lazy var views = NSSegmentedControl(labels: ["Circle", "Bar"], trackingMode: .selectOne, target: self, action: #selector(pickView))
     lazy var help = NSButton(title: "How Memory Is Measured", target: self, action: #selector(showHelp))
 
     let sampler = Sampler()
@@ -430,11 +478,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
     var items: ArraySlice<Item> = [], slices: [Slice] = [], total: Int64 = 0, colored = 0, litRow: Int?
     var colorOf: [Item.Kind: Int] = [:]  // palette index by item, so colours stay put while the order changes
     var timer: Timer?
+    var asBar = UserDefaults.standard.bool(forKey: "asBar")
+    var sample: Snapshot?  // shown instead of this Mac's own memory, for the README pictures
     var hidden: [Proc] = [], topTime = -Double.infinity, topRunning = false
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
-        for v in [ring, scroll, crumbs, back, quitButton, help] as [NSView] { root.addSubview(v) }
+        for v in [ring, scroll, crumbs, back, views, quitButton, help] as [NSView] { root.addSubview(v) }
         let column = NSTableColumn()
         column.resizingMask = .autoresizingMask
         list.addTableColumn(column)
@@ -465,6 +515,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         crumbs.target = self
         crumbs.action = #selector(clickCrumb)
         root.arrange = { [unowned self] in arrange($0) }
+        views.setAccessibilityLabel("Chart type")
+        ring.asBar = asBar
+        views.selectedSegment = asBar ? 1 : 0
 
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 640),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -474,7 +527,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         window.contentView = root
         window.delegate = self
         window.center()
-        window.setFrameAutosaveName("main")
+        if sample == nil { window.setFrameAutosaveName("main") }
         go(trail)
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(list)
@@ -505,13 +558,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         menu("RAMTree", [("About RAMTree", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
                          ("Hide RAMTree", #selector(NSApplication.hide(_:)), "h"),
                          ("Quit RAMTree", #selector(NSApplication.terminate(_:)), "q")])
-        menu("View", [("Back", #selector(goBack), "["), ("Refresh Now", #selector(refreshNow), "r")])
+        menu("View", [("Show as Circle", #selector(showCircle), "1"), ("Show as Bar", #selector(showBar), "2"), ("Back", #selector(goBack), "["), ("Refresh Now", #selector(refreshNow), "r")])
         menu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), ("Close", #selector(NSWindow.performClose(_:)), "w")])
         NSApp.mainMenu = bar
     }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(goBack): return trail.count > 1
+        case #selector(showCircle): item.state = asBar ? .off : .on; return true
+        case #selector(showBar): item.state = asBar ? .on : .off; return true
         case #selector(quitRow):
             let x = self.item(list.clickedRow)
             item.title = x.map { $0.procs.isEmpty ? "Quit…" : "Quit \($0.name)…" } ?? "Quit…"
@@ -525,17 +580,37 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         let w = size.width, h = size.height, pad: CGFloat = 20
         back.frame = NSRect(x: pad, y: 14, width: 70, height: 28)
         quitButton.frame = NSRect(x: w - pad - 220, y: 14, width: 220, height: 28)
-        crumbs.frame = NSRect(x: 100, y: 16, width: w - 100 - 260, height: 24)
+        crumbs.frame = NSRect(x: 100, y: 16, width: w - 100 - 402, height: 24)
+        views.frame = NSRect(x: w - pad - 220 - 142, y: 14, width: 130, height: 28)
         let side = min(480, w * 0.42), body = h - 56 - 52
-        ring.frame = NSRect(x: pad, y: 56, width: side, height: min(side, body))
-        scroll.frame = NSRect(x: pad + side + 24, y: 56, width: w - side - 24 - pad * 2, height: body)
+        if asBar {
+            ring.frame = NSRect(x: pad, y: 56, width: w - pad * 2, height: 104)
+            scroll.frame = NSRect(x: pad, y: 172, width: w - pad * 2, height: body - 116)
+        } else {
+            ring.frame = NSRect(x: pad, y: 56, width: side, height: min(side, body))
+            scroll.frame = NSRect(x: pad + side + 24, y: 56, width: w - side - 24 - pad * 2, height: body)
+        }
         help.frame = NSRect(x: pad, y: h - 40, width: 200, height: 28)
+    }
+
+    @objc func pickView() { setView(bar: views.selectedSegment == 1) }
+    @objc func showCircle() { setView(bar: false) }
+    @objc func showBar() { setView(bar: true) }
+    func setView(bar: Bool) {
+        asBar = bar
+        if sample == nil { UserDefaults.standard.set(bar, forKey: "asBar") }
+        views.selectedSegment = bar ? 1 : 0
+        highlight(row: nil, slice: nil)
+        ring.asBar = bar
+        arrange(root.bounds.size)
+        show()
     }
 
     // MARK: Reading
 
     @objc func refreshNow() { topTime = -.infinity; refresh() }
     func refresh() {
+        if let sample { snapshot = sample; return show() }
         sampler.read()
         guard let memory = Memory() else { return }
         var s = Snapshot(memory: memory, procs: sampler.procs.values)
@@ -625,7 +700,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         ring.title = overview ? "used of \(sizeText(snapshot.memory.total))" : here.name
         if let h = ring.hover, h >= slices.count { ring.hover = nil }
         ring.needsDisplay = true
-        ring.setAccessibilityLabel("\(here.name), \(sizeText(ring.centre)) \(overview ? ring.title : ""). The list next to this chart has the same data.")
+        ring.setAccessibilityLabel("\(here.name), \(sizeText(ring.centre)) \(overview ? ring.title : ""). The list has the same data.")
         let wasLit = litRow != nil
         if let r = litRow, r >= items.count { litRow = nil }
         list.reloadData()
@@ -681,6 +756,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         v.identifier = id
         (v.item, v.pathText, v.percentText) = (x, x.path, percentText(x.size, total))
         v.color = row < colored ? slices[row].color : restColor
+        v.share = asBar ? Double(x.size) / Double(max(1, items.first?.size ?? 1)) : nil
         v.lit = row == litRow
         v.needsDisplay = true
         v.setAccessibilityElement(true)
@@ -779,6 +855,11 @@ func test() {
     check(sizes(s.children(.system)) == ["foo": 30, "bar": 120, "Kernel and other system memory": 200], "system view")
     check(s.children(.app("/Applications/Helium.app"))?.count == 2 && s.children(.app("/gone.app")) == nil, "app view")
 
+    let chart = RingView()
+    chart.slices = [60, 0, 40].map { Slice(name: "", size: $0, color: restColor, opens: false, labelColor: .white) }
+    chart.total = 100
+    check([0, 0.59, 0.61, 0.99, 1].map { chart.slice(at: $0) } == [0, 0, 2, 2, nil], "slice under the pointer")
+
     // A real child process: found with its arguments, not touched when its identity differs, then quit.
     let child = Process()
     child.executableURL = URL(fileURLWithPath: "/bin/sleep")
@@ -798,7 +879,55 @@ func test() {
     print("ok")
 }
 
-if CommandLine.arguments.contains("--test") {
+// MARK: - README pictures
+
+/// Made-up apps, so that the pictures do not show what anyone really runs.
+func sampleSnapshot() -> Snapshot? {
+    guard var memory = Memory() else { return nil }
+    (memory.total, memory.used, memory.demand) = (16 << 30, 11 << 30, 11 << 30)
+    var pid: pid_t = 500
+    func proc(_ path: String, _ mb: Int64, _ job: String = "") -> Proc {
+        pid += 7
+        let p = Proc(pid: pid, started: 1, path: path)
+        (p.size, p.job) = (mb << 20, job)
+        return p
+    }
+    let web = "/Applications/Browser.app/Contents/", helper = web + "Helpers/Browser Helper.app/Contents/MacOS/Browser Helper"
+    var procs = [proc(web + "MacOS/Browser", 610), proc(helper, 420, "graphics (GPU)"), proc(helper, 96, "network service"), proc(helper, 180, "extension")]
+    procs += [720, 510, 340, 260, 150].map { proc(helper, $0, "tab / window") }
+    for (name, mb) in [("Code Editor", 1480), ("Music", 410), ("Chat", 890), ("Photos", 640), ("Notes", 190), ("Mail", 330), ("Calendar", 120), ("Terminal", 85)] {
+        procs.append(proc("/Applications/\(name).app/Contents/MacOS/\(name)", Int64(mb)))
+    }
+    procs += [proc("/usr/local/bin/node", 310), proc("/usr/local/bin/python3", 140), proc("/usr/libexec/sample", 700)]
+    return Snapshot(memory: memory, procs: procs)
+}
+
+func screenshots(_ folder: String) {
+    let app = NSApplication.shared, delegate = App()
+    app.setActivationPolicy(.accessory)
+    delegate.sample = sampleSnapshot()
+    delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+    func save(_ name: String, bar: Bool, dark: Bool = false) {
+        app.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        delegate.setView(bar: bar)
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+        let view = delegate.window.contentView!.superview!
+        guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return check(false, "picture \(name)") }
+        view.cacheDisplay(in: view.bounds, to: image)
+        let file = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+        do { try image.representation(using: .png, properties: [:])!.write(to: file) } catch { check(false, "\(error)") }
+        print(file.path)
+    }
+    save("circle", bar: false)
+    save("bar", bar: true)
+    save("bar-dark", bar: true, dark: true)
+    delegate.open(row: delegate.items.firstIndex { $0.name == "Browser" }!)
+    save("inside-app", bar: false)
+}
+
+if let i = CommandLine.arguments.firstIndex(of: "--screenshots"), i + 1 < CommandLine.arguments.count {
+    screenshots(CommandLine.arguments[i + 1])
+} else if CommandLine.arguments.contains("--test") {
     test()
 } else if CommandLine.arguments.contains("--list") {
     let sampler = Sampler()
