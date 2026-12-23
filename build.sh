@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds "~/Applications/RAMTree.app". Needs Xcode or its command line tools.
 # For releases: ARCHS="arm64 x86_64" (default: this Mac's), DEST=<folder>, VERSION=<number>.
+# Without a VERSION it is 0.0, which means "built from source": such a copy does not look for updates by itself.
 # Installed next to StorageTree, outside this folder, so iCloud tags cannot break its signature.
 set -e
 cd "$(dirname "$0")"
@@ -17,7 +18,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleExecutable</key><string>RAMTree</string>
 <key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>${VERSION:-1.0}</string>
+<key>CFBundleShortVersionString</key><string>${VERSION:-0.0}</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>

@@ -1,2 +1,3 @@
 __pycache__/
-windows/RAMTree.exe
+dist/
+windows/*.exe

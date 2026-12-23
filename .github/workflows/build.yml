@@ -1,4 +1,5 @@
-# Builds and tests both apps. Pushing a tag such as v1.0 also publishes them as a release.
+# Builds and tests both apps. Pushing a tag such as v1.2 also publishes them as a release,
+# which is what the install commands download and what installed copies update to.
 name: Build
 on:
   push:
@@ -14,15 +15,37 @@ jobs:
       - name: Build
         run: |
           case "$GITHUB_REF" in refs/tags/v*) export VERSION="${GITHUB_REF_NAME#v}";; esac
-          ARCHS="arm64 x86_64" DEST="$PWD/out" ./build.sh
-          ditto -c -k --keepParent out/RAMTree.app RAMTree-mac.zip
+          ./package.sh
       - name: Test
         run: |
           python3 test_ramtree.py
-          RAMTREE_NO_OPEN=1 RAMTREE_URL="file://$PWD/RAMTree-mac.zip" sh install.sh
+          RAMTREE_NO_OPEN=1 RAMTREE_URL="file://$PWD/dist/RAMTree-mac.zip" sh install.sh
           ~/Applications/RAMTree.app/Contents/MacOS/RAMTree --test
+          hdiutil attach -quiet -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" dist/RAMTree.dmg
+          codesign --verify --strict "$RUNNER_TEMP/dmg/RAMTree.app"
+          [ "$(readlink "$RUNNER_TEMP/dmg/Applications")" = /Applications ]
+      - name: Test updating
+        run: |
+          t="$RUNNER_TEMP/update"
+          copy() {  # copy <folder> <version>
+            mkdir -p "$t/$1"
+            ditto ~/Applications/RAMTree.app "$t/$1/RAMTree.app"
+            plutil -replace CFBundleShortVersionString -string "$2" "$t/$1/RAMTree.app/Contents/Info.plist"
+            codesign --force --options runtime -s - "$t/$1/RAMTree.app"
+          }
+          feed() { printf '{"tag_name":"v99.0","assets":[{"name":"RAMTree-mac.zip","browser_download_url":"file://%s","digest":"sha256:%s"}]}' "$t/new.zip" "$1" > "$t/feed.json"; }
+          now() { plutil -extract CFBundleShortVersionString raw "$t/old/RAMTree.app/Contents/Info.plist"; }
+          copy old 1.0
+          copy new 99.0
+          ditto -c -k --keepParent "$t/new/RAMTree.app" "$t/new.zip"
+          feed 0000
+          if "$t/old/RAMTree.app/Contents/MacOS/RAMTree" --update "file://$t/feed.json"; then echo "A damaged download was accepted"; exit 1; fi
+          [ "$(now)" = 1.0 ]
+          feed "$(shasum -a 256 "$t/new.zip" | cut -d' ' -f1)"
+          "$t/old/RAMTree.app/Contents/MacOS/RAMTree" --update "file://$t/feed.json"
+          [ "$(now)" = 99.0 ]
       - uses: actions/upload-artifact@v4
-        with: { name: mac, path: RAMTree-mac.zip, if-no-files-found: error }
+        with: { name: mac, path: dist, if-no-files-found: error }
   windows:
     runs-on: windows-latest
     defaults:
@@ -30,36 +53,61 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build
-        run: .\windows\build.ps1
+        run: |
+          $version = if ($env:GITHUB_REF -like 'refs/tags/v*') { $env:GITHUB_REF_NAME.Substring(1) } else { '0.0' }
+          .\windows\build.ps1 -Setup -Out dist -Version $version
       - name: Test
         run: |
+          $exe = "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe"
           $env:RAMTREE_NO_OPEN = '1'
-          $env:RAMTREE_URL = "file:///$PWD/windows/RAMTree.exe" -replace '\\', '/'
+          $env:RAMTREE_URL = "file:///$PWD/dist/RAMTree-Setup.exe" -replace '\\', '/'
           Get-Content -Raw install.ps1 | Invoke-Expression
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk")) { throw 'No Start menu shortcut' }
           foreach ($what in '--test', '--screenshots shots') {
-            $p = Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe" $what -Wait -PassThru -RedirectStandardOutput log.txt
+            $p = Start-Process $exe $what -Wait -PassThru -RedirectStandardOutput log.txt
             Get-Content log.txt
             if ($p.ExitCode) { throw "$what failed" }
           }
-          $p = Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe" -PassThru
+          $p = Start-Process $exe -PassThru
           Start-Sleep 8
           if ($p.HasExited) { throw 'The app did not stay open' }
           # Closing the window must end the process, or Windows will not let the file be updated or deleted.
           if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(10000)) { throw 'The app kept running after its window closed' }
-      - name: Uninstall while running
+      - name: Test updating
         run: |
-          Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe"
+          $exe = "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe"
+          .\windows\build.ps1 -Setup -Out old -Version 1.0
+          .\windows\build.ps1 -Setup -Out new -Version 99.0
+          function Now { (Get-Item $exe).VersionInfo.ProductVersion }
+          function Update($sum) {
+            $url = "file:///$PWD/new/RAMTree-Setup.exe" -replace '\\', '/'
+            "{`"tag_name`":`"v99.0`",`"assets`":[{`"name`":`"RAMTree-Setup.exe`",`"browser_download_url`":`"$url`",`"digest`":`"sha256:$sum`"}]}" | Set-Content -Encoding ASCII feed.json
+            $p = Start-Process $exe "--update `"file:///$($PWD -replace '\\', '/')/feed.json`"" -PassThru -RedirectStandardOutput log.txt
+            $null = $p.Handle  # without this, the exit code is lost
+            if (-not $p.WaitForExit(30000)) { throw 'The update did not finish' }
+            Get-Content log.txt | Write-Host
+            $p.ExitCode
+          }
+          Start-Process .\old\RAMTree-Setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /OPEN=0' -Wait
+          if ((Now) -ne '1.0') { throw "Expected 1.0, found $(Now)" }
+          if ((Update '0000') -eq 0 -or (Now) -ne '1.0') { throw 'A damaged download was accepted' }
+          if ((Update (Get-FileHash new\RAMTree-Setup.exe).Hash) -ne 0) { throw 'The update failed' }
+          for ($i = 0; $i -lt 60 -and -not ((Now) -eq '99.0' -and (Get-Process RAMTree -ErrorAction SilentlyContinue)); $i++) { Start-Sleep 1 }
+          if ((Now) -ne '99.0') { throw "Still at $(Now) after updating" }
+          $p = Get-Process RAMTree -ErrorAction SilentlyContinue
+          if (-not $p) { throw 'The new version did not open' }
           Start-Sleep 5
-          # The uninstall steps exactly as the README gives them.
-          $readme = Get-Content -Raw README.md
-          $steps = [regex]::Match($readme, '(?s)```powershell\r?\n(Stop-Process.*?)```').Groups[1].Value
-          if (-not $steps) { throw 'No uninstall steps in README.md' }
-          Invoke-Expression $steps
-          if (Test-Path "$env:LOCALAPPDATA\Programs\RAMTree") { throw 'The app folder is still there' }
+          if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(10000)) { throw 'The new version did not close' }
+      - name: Test uninstalling
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\RAMTree"
+          if (-not (Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* | Where-Object DisplayName -like 'RAMTree*')) { throw 'Not listed in Settings' }
+          Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES' -Wait
+          for ($i = 0; $i -lt 20 -and (Test-Path "$dir\RAMTree.exe"); $i++) { Start-Sleep 1 }
+          if (Test-Path "$dir\RAMTree.exe") { throw 'The app is still there' }
           if (Test-Path "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk") { throw 'The shortcut is still there' }
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: windows/RAMTree.exe, if-no-files-found: error }
+        with: { name: windows, path: dist/RAMTree-Setup.exe, if-no-files-found: error }
       - uses: actions/upload-artifact@v4
         with: { name: windows-screenshots, path: shots, if-no-files-found: error }
   release:
@@ -71,6 +119,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { path: files }
-      - run: gh release create "$GITHUB_REF_NAME" files/mac/RAMTree-mac.zip files/windows/RAMTree.exe --generate-notes --repo "$GITHUB_REPOSITORY"
+      - run: gh release create "$GITHUB_REF_NAME" files/mac/RAMTree.dmg files/mac/RAMTree-mac.zip files/windows/RAMTree-Setup.exe --generate-notes --repo "$GITHUB_REPOSITORY"
         env:
           GH_TOKEN: ${{ github.token }}

@@ -5,6 +5,8 @@ set -eu
 
 main() {
     url="${RAMTREE_URL:-https://github.com/brandonchanfennimore/RamTree/releases/latest/download/RAMTree-mac.zip}"
+    # Update the copy that is already there, if it came from the .dmg.
+    if [ -z "${DEST:-}" ] && [ -d /Applications/RAMTree.app ]; then DEST=/Applications; fi
     dir="${DEST:-$HOME/Applications}"
     app="$dir/RAMTree.app"
 

@@ -62,62 +62,57 @@ Both views open the same way. This is a browser, split into its processes:
 
 [Mac](#install-on-a-mac) · [Windows](#install-on-windows) · [Build it yourself](#build-it-yourself)
 
-You don't need administrator rights or any developer tools.
+You don't need administrator rights on Windows, or any developer tools.
 
 ### Install on a Mac
 
 You need macOS 14 or later, on Apple Silicon or Intel.
 
-1. Open **Terminal**: press <kbd>⌘</kbd> <kbd>Space</kbd>, type `Terminal`, and press <kbd>Return</kbd>.
-2. Paste this line and press <kbd>Return</kbd>:
+1. Download **[RAMTree.dmg](https://github.com/brandonchanfennimore/RamTree/releases/latest/download/RAMTree.dmg)** and open it.
+2. Drag **RAMTree** onto the **Applications** folder.
+3. Open RAMTree from Applications. The first time, macOS blocks it, because the app is not signed with a paid Apple certificate. Click **Done**, open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to RAMTree.
 
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/brandonchanfennimore/RamTree/main/install.sh | sh
-   ```
-
-3. RAMTree opens by itself. To open it later, search for `RAMTree` with <kbd>⌘</kbd> <kbd>Space</kbd>, or look in the `Applications` folder inside your home folder.
-
-**To update:** quit RAMTree, then do the same steps again.
-
-**To uninstall:** quit RAMTree, then run:
+**Or install it from Terminal**, which usually avoids that warning:
 
 ```bash
-rm -rf ~/Applications/RAMTree.app
+curl -fsSL https://raw.githubusercontent.com/brandonchanfennimore/RamTree/main/install.sh | sh
 ```
+
+This puts RAMTree in the `Applications` folder inside your home folder, unless it is already in the main one.
+
+**To uninstall:** quit RAMTree, then drag it from Applications to the Trash.
 
 ### Install on Windows
 
 You need 64-bit Windows 11, or Windows 10 version 1903 or later.
 
-1. Open **PowerShell**: press the <kbd>Windows</kbd> key, type `PowerShell`, and press <kbd>Enter</kbd>.
-2. Paste this line and press <kbd>Enter</kbd>:
+1. Download **[RAMTree-Setup.exe](https://github.com/brandonchanfennimore/RamTree/releases/latest/download/RAMTree-Setup.exe)** and open it.
+2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. It appears because the app is not signed with a paid certificate.
+3. Follow the steps. RAMTree is then in the Start menu.
 
-   ```powershell
-   irm https://raw.githubusercontent.com/brandonchanfennimore/RamTree/main/install.ps1 | iex
-   ```
-
-3. RAMTree opens by itself. To open it later, search for `RAMTree` in the Start menu.
-
-**To update:** close RAMTree, then do the same steps again.
-
-**To uninstall:** run this in PowerShell. It closes RAMTree first, because Windows does not delete an app that is running:
+**Or install it from PowerShell**, which usually avoids that warning:
 
 ```powershell
-Stop-Process -Name RAMTree -Force -ErrorAction SilentlyContinue
-Start-Sleep 2
-Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\RAMTree"
-Remove-Item "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk"
+irm https://raw.githubusercontent.com/brandonchanfennimore/RamTree/main/install.ps1 | iex
 ```
+
+**To uninstall:** close RAMTree, then open **Settings > Apps > Installed apps**, find RAMTree, and choose **Uninstall**.
+
+### Updates
+
+RAMTree looks for a new version each time it opens. If there is one, you can choose **Install and Restart** or **Skip for Now**. If you skip, it asks again the next time you open it.
+
+To look at any other time, choose **RAMTree > Check for Updates…** on a Mac, or click **Check for Updates** at the bottom of the window on Windows.
+
+Versions 1.0 and 1.1 cannot update themselves. Install the new version once, as above.
 
 ### If something goes wrong
 
 | Message or problem | What to do |
 | --- | --- |
-| `RAMTree is running` | Quit RAMTree, then run the install line again. |
-| `Access to the path 'RAMTree.exe' is denied` | RAMTree is still running. End it in Task Manager, then try again. If it is not running, security software may be holding the file: restart the PC and try again. |
-| `404` or `Not Found` | There may be no [release](https://github.com/brandonchanfennimore/RamTree/releases) to download yet. You can [build it yourself](#build-it-yourself). |
-| `RAMTree needs .NET Framework 4.8` | Run Windows Update, then try again. |
-| A security warning, or the app is blocked | The apps are not signed with a paid certificate. Use the install line instead of downloading in a browser, which usually avoids the warning. Some work computers block unsigned apps either way. |
+| `RAMTree is running` | Close RAMTree, then try again. |
+| A security warning, or the app is blocked | Follow the step about it above, or use the Terminal or PowerShell line. Some work computers block unsigned apps either way. |
+| RAMTree could not be updated | Your current version still works. Download the new one and install it over the old one. On a Mac, RAMTree must be in Applications, not opened from the `.dmg`. |
 
 ### Build it yourself
 
@@ -196,7 +191,9 @@ The Circle / Bars switch is only in the apps. The browser dashboard always uses 
 
 ## Privacy and safety
 
-- Nothing is sent anywhere. The browser dashboard only accepts connections from your own Mac.
+- RAMTree contacts only GitHub, to look for a new version when it opens and to download it if you agree. GitHub sees your IP address, as with any download. Nothing about your apps or memory is sent.
+- Each update is checked against the checksum GitHub publishes for it before it is installed.
+- The browser dashboard only accepts connections from your own Mac.
 - Nothing is quit until you confirm it.
 - Apps get a normal Quit, so they can offer to save your work. On Windows, a program without a window can only be ended at once; RAMTree says so before you confirm. The Python scripts send a quit signal (`SIGTERM`) instead, so save first.
 - RAMTree warns you before quitting something that is part of macOS or Windows.
@@ -207,7 +204,8 @@ The Circle / Bars switch is only in the apps. The browser dashboard always uses 
 | --- | --- |
 | `main.swift` | The whole Mac app |
 | `build.sh` | Builds and signs the Mac app |
-| `windows/` | The Windows app, its icon and its build script |
+| `windows/` | The Windows app, its icon, its build script and its setup |
+| `package.sh` | Makes the Mac `.dmg` and `.zip` |
 | `install.sh`, `install.ps1` | The install commands for Mac and Windows |
 | `.github/workflows/build.yml` | Builds and tests both apps, and publishes releases |
 | `AppIcon.svg`, `AppIcon.icns` | The app icon: drawing, and the file the app uses |
@@ -225,11 +223,13 @@ python3 test_ramtree.py
 
 On Windows, `RAMTree.exe --test` and `RAMTree.exe --screenshots <folder>` do the same as on a Mac.
 
-To publish a release, push a version tag. Both apps are built, tested and attached to it:
+To publish a release, push a version tag. Both apps are built, tested and attached to it, and installed copies then offer it as an update. Use numbers only, such as `v1.2` or `v1.2.1`:
 
 ```bash
-git tag v1.0 && git push origin v1.0
+git tag v1.2 && git push origin v1.2
 ```
+
+A copy built from source has version 0.0 and does not look for updates by itself.
 
 Print the overview as text:
 

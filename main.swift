@@ -5,8 +5,11 @@
 // Text only:   ... --list
 // README art:  ... --screenshots docs   (made-up sample data, not your apps)
 //
-// Nothing is quit unless you confirm it, and nothing is sent anywhere.
+// Update now:  ... --update   (what "Install and Restart" does, without asking)
+//
+// Nothing is quit unless you confirm it. The only thing it contacts is GitHub, to look for a newer version.
 import AppKit
+import CryptoKit
 
 /// Memory in the same binary units Activity Monitor uses.
 func sizeText(_ bytes: Int64) -> String {
@@ -254,6 +257,83 @@ func quit(_ procs: [Proc]) -> Int {
     let apps = alive.compactMap { NSRunningApplication(processIdentifier: $0.pid) }.filter { $0.activationPolicy != .prohibited }
     if !apps.isEmpty { return apps.filter { !$0.terminate() }.count }
     return alive.filter { kill($0.pid, SIGTERM) != 0 && errno == EPERM }.count
+}
+
+// MARK: - Updates
+
+let updateFeed = URL(string: "https://api.github.com/repos/brandonchanfennimore/RamTree/releases/latest")!
+let downloadPage = URL(string: "https://github.com/brandonchanfennimore/RamTree/releases/latest")!
+var appVersion: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0" }
+
+struct Failure: LocalizedError {
+    let errorDescription: String?
+    init(_ text: String) { errorDescription = text }
+}
+
+func isNewer(_ a: String, than b: String) -> Bool {
+    func parts(_ s: String) -> [Int] { (s.split(separator: ".").map { Int($0) ?? 0 } + [0, 0, 0]).prefix(3).map { $0 } }
+    return parts(b).lexicographicallyPrecedes(parts(a))
+}
+
+struct Update {
+    let version: String, file: URL, sha256: String
+
+    /// Reads GitHub's description of a release.
+    init(release: Data) throws {
+        struct Release: Decodable {
+            struct Asset: Decodable { let name: String, browser_download_url: URL, digest: String? }
+            let tag_name: String, assets: [Asset]
+        }
+        let r = try JSONDecoder().decode(Release.self, from: release)
+        guard let a = r.assets.first(where: { $0.name == "RAMTree-mac.zip" }), let digest = a.digest, digest.hasPrefix("sha256:") else {
+            throw Failure("The latest release has no download for the Mac.")
+        }
+        (version, file, sha256) = (r.tag_name.hasPrefix("v") ? String(r.tag_name.dropFirst()) : r.tag_name, a.browser_download_url, String(digest.dropFirst(7)))
+    }
+
+    /// The newest release, or nil when this copy is up to date.
+    static func find(_ feed: URL = updateFeed) async throws -> Update? {
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: feed, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20))
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 { throw Failure("GitHub answered with error \(http.statusCode).") }
+        let update = try Update(release: data)
+        return isNewer(update.version, than: appVersion) ? update : nil
+    }
+
+    /// Downloads the new version, checks it, and puts it where this copy is. This copy stays as it is if anything fails.
+    func install() async throws {
+        func run(_ tool: String, _ arguments: String...) throws {
+            let p = Process()
+            (p.executableURL, p.arguments, p.standardError) = (URL(fileURLWithPath: tool), arguments, FileHandle.nullDevice)
+            try p.run()
+            p.waitUntilExit()
+            if p.terminationStatus != 0 { throw Failure("The download is damaged.") }
+        }
+        let (zip, _) = try await URLSession.shared.download(from: file)
+        defer { try? FileManager.default.removeItem(at: zip) }
+        let sum = SHA256.hash(data: try Data(contentsOf: zip)).map { String(format: "%02x", $0) }.joined()
+        guard sum == sha256.lowercased() else { throw Failure("The download is damaged.") }
+
+        let here = Bundle.main.bundleURL
+        let temp = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: here, create: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        try run("/usr/bin/ditto", "-x", "-k", zip.path, temp.path)
+        let new = temp.appendingPathComponent("RAMTree.app")
+        try run("/usr/bin/codesign", "--verify", "--strict", new.path)
+        let info = NSDictionary(contentsOf: new.appendingPathComponent("Contents/Info.plist"))
+        guard info?["CFBundleIdentifier"] as? String == Bundle.main.bundleIdentifier, info?["CFBundleShortVersionString"] as? String == version else {
+            throw Failure("The download is not RAMTree \(version).")
+        }
+        _ = try FileManager.default.replaceItemAt(here, withItemAt: new)
+    }
+
+    /// Opens the new copy once this one has ended.
+    static func restart() {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/bin/sh")
+        p.arguments = ["-c", "while kill -0 \"$0\" 2>/dev/null; do sleep 0.2; done; open \"$1\"", "\(getpid())", Bundle.main.bundleURL.path]
+        try? p.run()
+        NSApp.terminate(nil)
+    }
 }
 
 // MARK: - Views
@@ -524,6 +604,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(list)
         NSApp.activate()
+        if sample == nil && appVersion != "0.0" { lookForUpdate(asked: false) }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
@@ -548,6 +629,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
             bar.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = m
         }
         menu("RAMTree", [("About RAMTree", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+                         ("Check for Updates…", #selector(checkForUpdates), ""),
                          ("Hide RAMTree", #selector(NSApplication.hide(_:)), "h"),
                          ("Quit RAMTree", #selector(NSApplication.terminate(_:)), "q")])
         menu("View", [("Show as Circle", #selector(showCircle), "1"), ("Show as Bars", #selector(showBars), "2"), ("Back", #selector(goBack), "["), ("Refresh Now", #selector(refreshNow), "r")])
@@ -751,6 +833,55 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTableViewD
         return v
     }
 
+    // MARK: Updating
+
+    @objc func checkForUpdates() { lookForUpdate(asked: true) }
+
+    /// Runs each time the app opens. Unless you asked, it says nothing when there is no news or no connection.
+    func lookForUpdate(asked: Bool) {
+        Task { @MainActor in
+            do {
+                if let update = try await Update.find() { offer(update) }
+                else if asked { tell("RAMTree is up to date", "You have version \(appVersion).") }
+            } catch { if asked { tell("Could not check for updates", error.localizedDescription) } }
+        }
+    }
+
+    func offer(_ update: Update) {
+        guard window.isVisible, window.attachedSheet == nil else { return }
+        let a = NSAlert()
+        a.messageText = "RAMTree \(update.version) is available"
+        a.informativeText = "You have version \(appVersion). RAMTree will download the new version and reopen."
+        a.addButton(withTitle: "Install and Restart")
+        a.addButton(withTitle: "Skip for Now").keyEquivalent = "\u{1b}"
+        a.beginSheetModal(for: window) { [self] in
+            guard $0 == .alertFirstButtonReturn else { return }
+            window.subtitle = "Downloading update…"
+            Task { @MainActor in
+                do {
+                    try await update.install()
+                    Update.restart()
+                } catch {
+                    window.subtitle = ""
+                    let b = NSAlert()
+                    b.messageText = "RAMTree could not be updated"
+                    b.informativeText = "\(error.localizedDescription) Your current version still works. You can also download the new one yourself."
+                    b.addButton(withTitle: "Open Download Page")
+                    b.addButton(withTitle: "Cancel")
+                    guard window.attachedSheet == nil else { return }
+                    b.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { NSWorkspace.shared.open(downloadPage) } }
+                }
+            }
+        }
+    }
+
+    func tell(_ title: String, _ text: String) {
+        guard window.isVisible, window.attachedSheet == nil else { return }
+        let a = NSAlert()
+        (a.messageText, a.informativeText) = (title, text)
+        a.beginSheetModal(for: window)
+    }
+
     // MARK: Quitting
 
     /// The selected row, or else the app that is open.
@@ -822,6 +953,12 @@ func test() {
     check(role(["--type=utility"]) == "utility" && role(["-x"]) == "", "plain roles")
     check(parseTop("Load Avg: 1\nPID MEM\n414 1190M\n5 12K+\n6 1.5G-\n") == [414: 1190 << 20, 5: 12 << 10, 6: 3 << 29], "top output")
     check(sizeText(1536 << 20) == "1.5 GB" && sizeText(512) == "512 bytes", "size text")
+    check(isNewer("1.10", than: "1.9") && isNewer("2.0", than: "1.9.9") && isNewer("1.0.1", than: "1.0"), "newer version")
+    check(!isNewer("1.0", than: "1.0.0") && !isNewer("1.0", than: "1.1") && !isNewer("", than: "0.0"), "not a newer version")
+    let release = #"{"tag_name":"v1.2","assets":[{"name":"x","browser_download_url":"https://e.com/x"},{"name":"RAMTree-mac.zip","browser_download_url":"https://e.com/z","digest":"sha256:ab"}]}"#
+    let update = try? Update(release: Data(release.utf8))
+    check(update?.version == "1.2" && update?.file.absoluteString == "https://e.com/z" && update?.sha256 == "ab", "release details")
+    check((try? Update(release: Data(release.replacingOccurrences(of: "sha256:ab", with: "").utf8))) == nil, "a download without a checksum was accepted")
 
     func proc(_ pid: pid_t, _ path: String, _ mb: Int64) -> Proc {
         let p = Proc(pid: pid, started: 1, path: path)
@@ -917,6 +1054,18 @@ func screenshots(_ folder: String) {
 
 if let i = CommandLine.arguments.firstIndex(of: "--screenshots"), i + 1 < CommandLine.arguments.count {
     screenshots(CommandLine.arguments[i + 1])
+} else if let i = CommandLine.arguments.firstIndex(of: "--update") {
+    // Another feed can be named after it, for testing.
+    let feed = i + 1 < CommandLine.arguments.count ? URL(string: CommandLine.arguments[i + 1])! : updateFeed
+    Task.detached {
+        do {
+            guard let update = try await Update.find(feed) else { print("Up to date (\(appVersion))"); exit(0) }
+            try await update.install()
+            print("Updated from \(appVersion) to \(update.version)")
+            exit(0)
+        } catch { print("Not updated: \(error.localizedDescription)"); exit(1) }
+    }
+    dispatchMain()
 } else if CommandLine.arguments.contains("--test") {
     test()
 } else if CommandLine.arguments.contains("--list") {

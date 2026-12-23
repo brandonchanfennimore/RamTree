@@ -5,18 +5,25 @@
 // Pictures:    RAMTree.exe --screenshots <folder>   (made-up sample data, not your apps)
 //
 // Written for the C# 5 compiler that comes with Windows, so nothing has to be installed to build it.
-// Nothing is quit unless you confirm it, and nothing is sent anywhere.
+// Update now:  RAMTree.exe --update   (what "Install and Restart" does, without asking)
+//
+// Nothing is quit unless you confirm it. The only thing it contacts is GitHub, to look for a newer version.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -415,6 +422,85 @@ static class Quitter
     }
 }
 
+// ---- Updates ----
+
+sealed class Update
+{
+    public const string Feed = "https://api.github.com/repos/brandonchanfennimore/RamTree/releases/latest";
+    public const string DownloadPage = "https://github.com/brandonchanfennimore/RamTree/releases/latest";
+    public string Version, File, Sha256;
+
+    /// Set by build.ps1. "0.0" means built from source: such a copy does not look for updates by itself.
+    public static string Current
+    {
+        get
+        {
+            var a = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(typeof(Update).Assembly, typeof(AssemblyInformationalVersionAttribute));
+            return a == null ? "0.0" : a.InformationalVersion;
+        }
+    }
+
+    static int[] Parts(string version)
+    {
+        int n;
+        return version.Split('.').Select(p => int.TryParse(p, out n) ? n : 0).Concat(new[] { 0, 0, 0 }).Take(3).ToArray();
+    }
+    public static bool IsNewer(string a, string b)
+    {
+        int[] x = Parts(a), y = Parts(b);
+        for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
+        return false;
+    }
+
+    /// Reads GitHub's description of a release.
+    public static Update Parse(string release)
+    {
+        var r = new JavaScriptSerializer { MaxJsonLength = 1 << 24 }.Deserialize<Dictionary<string, object>>(release);
+        foreach (object item in (System.Collections.IEnumerable)r["assets"])
+        {
+            var asset = (Dictionary<string, object>)item;
+            object digest;
+            if ((string)asset["name"] != "RAMTree-Setup.exe" || !asset.TryGetValue("digest", out digest)) continue;
+            string sum = digest as string ?? "";
+            if (sum.StartsWith("sha256:")) return new Update { Version = ((string)r["tag_name"]).TrimStart('v'), File = (string)asset["browser_download_url"], Sha256 = sum.Substring(7) };
+        }
+        throw new Exception("The latest release has no download for Windows.");
+    }
+
+    static WebClient Client()
+    {
+        var web = new WebClient { Encoding = Encoding.UTF8 };
+        web.Headers[HttpRequestHeader.UserAgent] = "RAMTree";  // GitHub refuses requests without one
+        return web;
+    }
+
+    /// The newest release, or null when this copy is up to date.
+    public static async Task<Update> Find(string feed)
+    {
+        using (WebClient web = Client())
+        {
+            Update update = Parse(await web.DownloadStringTaskAsync(feed));
+            return IsNewer(update.Version, Current) ? update : null;
+        }
+    }
+
+    /// Downloads the new version's setup, checks it and starts it. The setup waits for this copy to end, then opens the new one.
+    public async Task Install()
+    {
+        string setup = Path.Combine(Path.GetTempPath(), "RAMTree-Setup.exe");
+        using (WebClient web = Client())
+        {
+            byte[] data = await web.DownloadDataTaskAsync(File);
+            using (SHA256 sha = SHA256.Create())
+                if (!string.Equals(BitConverter.ToString(sha.ComputeHash(data)).Replace("-", ""), Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("The download is damaged.");
+            System.IO.File.WriteAllBytes(setup, data);
+        }
+        Program.Running.Dispose();  // the setup refuses to start while this exists
+        Process.Start(new ProcessStartInfo(setup, "/SILENT /SUPPRESSMSGBOXES /NORESTART") { UseShellExecute = false });
+    }
+}
+
 // ---- Views ----
 
 static class Theme
@@ -754,7 +840,7 @@ sealed class MainWindow : Window
             if (WindowState == WindowState.Minimized) timer.Stop();  // nobody is looking, so do nothing at all
             else if (!timer.IsEnabled) { Refresh(); timer.Start(); }
         };
-        SourceInitialized += (s, e) => PaintTitleBar();
+        SourceInitialized += (s, e) => PaintTitleBar(this);
         UserPreferenceChangedEventHandler changed = (s, e) => Dispatcher.BeginInvoke(new Action(() => { SetTheme(Theme.SystemIsDark()); Show(false); }));
         if (sample == null) SystemEvents.UserPreferenceChanged += changed;
         Closed += (s, e) => { timer.Stop(); SystemEvents.UserPreferenceChanged -= changed; };
@@ -764,7 +850,11 @@ sealed class MainWindow : Window
         (asBar ? bars : circle).IsChecked = true;
         Go(trail);
         if (sample == null) timer.Start();
-        Loaded += (s, e) => list.Focus();
+        Loaded += (s, e) =>
+        {
+            list.Focus();
+            if (sample == null && Update.Current != "0.0") LookForUpdate(false);
+        };
     }
 
     UIElement Build()
@@ -791,18 +881,24 @@ sealed class MainWindow : Window
         body.Children.Add(chart);
         body.Children.Add(list);
 
-        var help = new Button { Content = "How Memory Is Measured", HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(20, 12, 20, 14) };
+        var help = new Button { Content = "How Memory Is Measured", Margin = new Thickness(0, 0, 8, 0) };
         help.Click += (s, e) => MessageBox.Show(this,
             "Each size is the private working set that Task Manager shows: memory in RAM that belongs to that process alone, including helpers inside the app.\n\n"
             + "Memory shared between processes, drivers and the kernel counts towards Windows and system. Free memory includes files Windows keeps around and can drop at any time.\n\n"
             + "The chart updates every 3 seconds and stops while the window is minimized.", "How memory is measured");
 
+        var check = new Button { Content = "Check for Updates" };
+        check.Click += (s, e) => LookForUpdate(true);
+        var bottom = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(20, 12, 20, 14) };
+        bottom.Children.Add(help);
+        bottom.Children.Add(check);
+
         var root = new DockPanel();
         root.SetResourceReference(Panel.BackgroundProperty, "Back");
         DockPanel.SetDock(top, Dock.Top);
-        DockPanel.SetDock(help, Dock.Bottom);
+        DockPanel.SetDock(bottom, Dock.Bottom);
         root.Children.Add(top);
-        root.Children.Add(help);
+        root.Children.Add(bottom);
         root.Children.Add(body);
         return root;
     }
@@ -811,11 +907,11 @@ sealed class MainWindow : Window
     {
         Theme.Apply(dark, Resources);
         Background = Theme.Back;
-        PaintTitleBar();
+        PaintTitleBar(this);
     }
-    void PaintTitleBar()
+    static void PaintTitleBar(Window window)
     {
-        IntPtr handle = new WindowInteropHelper(this).Handle;
+        IntPtr handle = new WindowInteropHelper(window).Handle;
         int dark = Theme.Dark ? 1 : 0;
         if (handle != IntPtr.Zero) Native.DwmSetWindowAttribute(handle, 20, ref dark, 4);  // older Windows 10 ignores this
     }
@@ -995,6 +1091,52 @@ sealed class MainWindow : Window
         litRow = row;
     }
 
+    // ---- Updating ----
+
+    /// Runs each time the app opens. Unless you asked, it says nothing when there is no news or no connection.
+    async void LookForUpdate(bool asked)
+    {
+        Update update = null;
+        string problem = null;
+        try { update = await Update.Find(Update.Feed); }
+        catch (Exception e) { problem = e.Message; }  // C# 5 cannot await or show windows neatly from here
+        if (!IsLoaded) return;
+        if (update == null)
+        {
+            if (asked) MessageBox.Show(this, problem == null ? "RAMTree is up to date. You have version " + Update.Current + "." : "Could not check for updates.\n\n" + problem, "RAMTree");
+            return;
+        }
+        if (!UpdateDialog(update.Version).ShowDialog().GetValueOrDefault()) return;
+        Title = "RAMTree: downloading update…";
+        try { await update.Install(); }
+        catch (Exception e) { problem = e.Message; }
+        Title = "RAMTree";
+        if (problem == null) { Application.Current.Shutdown(); return; }
+        if (IsLoaded && Ask("RAMTree could not be updated. " + problem + "\n\nYour current version still works. Open the download page to get the new one yourself?")) Process.Start(Update.DownloadPage);
+    }
+
+    public Window UpdateDialog(string version)
+    {
+        var install = new Button { Content = "Install and Restart", IsDefault = true };
+        var skip = new Button { Content = "Skip for Now", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 20, 0, 0) };
+        buttons.Children.Add(install);
+        buttons.Children.Add(skip);
+        var body = new StackPanel { Margin = new Thickness(24, 20, 24, 20), Width = 380 };
+        body.Children.Add(new TextBlock { Text = "RAMTree " + version + " is available", FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = Theme.Fore });
+        body.Children.Add(new TextBlock { Text = "You have version " + Update.Current + ". RAMTree will download the new version and reopen.", TextWrapping = TextWrapping.Wrap, Foreground = Theme.Mute, Margin = new Thickness(0, 8, 0, 0) });
+        body.Children.Add(buttons);
+        var dialog = new Window
+        {
+            Owner = this, Title = "RAMTree Update", Content = body, Background = Theme.Back, FontFamily = FontFamily, FontSize = FontSize,
+            SizeToContent = SizeToContent.WidthAndHeight, ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        dialog.Resources.MergedDictionaries.Add(Resources);
+        dialog.SourceInitialized += (s, e) => PaintTitleBar(dialog);
+        install.Click += (s, e) => dialog.DialogResult = true;
+        return dialog;
+    }
+
     // ---- Quitting ----
 
     /// The selected row, or else the app that is open.
@@ -1103,6 +1245,14 @@ static class Program
         Check(Paths.Role("x --type=gpu-process") == "graphics (GPU)", "GPU role");
         Check(Paths.Role("x --type=utility --utility-sub-type=network.mojom.NetworkService") == "network service", "utility role");
         Check(Paths.Role("x --type=utility") == "utility" && Paths.Role("x") == "", "plain roles");
+        Check(Update.IsNewer("1.10", "1.9") && Update.IsNewer("2.0", "1.9.9") && Update.IsNewer("1.0.1", "1.0"), "newer version");
+        Check(!Update.IsNewer("1.0", "1.0.0") && !Update.IsNewer("1.0", "1.1") && !Update.IsNewer("", "0.0"), "not a newer version");
+        string release = @"{'tag_name':'v1.2','assets':[{'name':'x','browser_download_url':'https://e.com/x'},{'name':'RAMTree-Setup.exe','browser_download_url':'https://e.com/z','digest':'sha256:ab'}]}".Replace('\'', '"');
+        Update found = Update.Parse(release);
+        Check(found.Version == "1.2" && found.File == "https://e.com/z" && found.Sha256 == "ab", "release details");
+        bool refused = false;
+        try { Update.Parse(release.Replace("sha256:ab", "")); } catch (Exception) { refused = true; }
+        Check(refused, "a download without a checksum was accepted");
         Check(Paths.IsSystem(win + "explorer.exe") && !Paths.IsSystem(@"C:\Program Files\A\a.exe"), "system path");
 
         Snapshot s = Of(1000, 600,
@@ -1153,7 +1303,7 @@ static class Program
             Proc p = null;
             for (int i = 0; i < 50 && (p == null || Quitter.Windows(new[] { p }).Count == 0); i++)
             {
-                System.Threading.Thread.Sleep(100);
+                Thread.Sleep(100);
                 sampler.Read();
                 sampler.Procs.TryGetValue(windowed.Id, out p);
             }
@@ -1185,35 +1335,57 @@ static class Program
         Directory.CreateDirectory(folder);
         var window = new MainWindow(Sample());
         window.Show();
-        Action<string, bool, bool> save = (name, asBar, dark) =>
+        Action<string, Window> picture = (name, of) =>
         {
-            window.SetTheme(dark);
-            window.SetView(asBar);
-            window.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
-            var root = (FrameworkElement)window.Content;
-            var image = new RenderTargetBitmap((int)root.ActualWidth * 2, (int)root.ActualHeight * 2, 192, 192, PixelFormats.Pbgra32);
+            of.Dispatcher.Invoke(new Action(() => { }), DispatcherPriority.ApplicationIdle);
+            var root = (FrameworkElement)of.Content;
+            var area = new Rect(0, 0, root.ActualWidth + root.Margin.Left + root.Margin.Right, root.ActualHeight + root.Margin.Top + root.Margin.Bottom);
+            var image = new RenderTargetBitmap((int)area.Width * 2, (int)area.Height * 2, 192, 192, PixelFormats.Pbgra32);
+            var back = new DrawingVisual();
+            using (DrawingContext dc = back.RenderOpen()) dc.DrawRectangle(of.Background, null, area);
+            image.Render(back);
             image.Render(root);
             var png = new PngBitmapEncoder();
             png.Frames.Add(BitmapFrame.Create(image));
             using (FileStream file = File.Create(Path.Combine(folder, name + ".png"))) png.Save(file);
+        };
+        Action<string, bool, bool> save = (name, asBar, dark) =>
+        {
+            window.SetTheme(dark);
+            window.SetView(asBar);
+            picture(name, window);
         };
         save("windows-circle", false, false);
         save("windows-bar", true, false);
         save("windows-bar-dark", true, true);
         window.Open("Browser");
         save("windows-inside-app", false, false);
+        Window dialog = window.UpdateDialog("99.0");
+        dialog.Show();
+        picture("windows-update", dialog);
+        dialog.Close();
         window.Close();
     }
+
+    /// Tells the setup and the uninstaller (AppMutex in setup.iss) that RAMTree is running.
+    public static Mutex Running;
 
     [STAThread]
     static int Main(string[] args)
     {
+        Running = new Mutex(false, "RAMTree.Running");
         if (args.Length == 0) { new Application().Run(new MainWindow(null)); return 0; }
         try
         {
             if (args[0] == "--test") Test();
             else if (args[0] == "--screenshots" && args.Length > 1) Screenshots(args[1]);
-            else { Console.WriteLine("Usage: RAMTree.exe [--test | --screenshots <folder>]"); return 2; }
+            else if (args[0] == "--update")
+            {
+                Update update = Update.Find(args.Length > 1 ? args[1] : Update.Feed).GetAwaiter().GetResult();  // another feed can be named, for testing
+                if (update != null) update.Install().GetAwaiter().GetResult();
+                Console.WriteLine(update == null ? "Up to date (" + Update.Current + ")" : "Updating from " + Update.Current + " to " + update.Version);
+            }
+            else { Console.WriteLine("Usage: RAMTree.exe [--test | --screenshots <folder> | --update]"); return 2; }
             return 0;
         }
         catch (Exception e) { Console.WriteLine(e); return 1; }
