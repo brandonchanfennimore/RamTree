@@ -1,4 +1,6 @@
 ; Makes RAMTree-Setup.exe. Run through build.ps1 -Setup, which sets Version and Out.
+#define IconName "RAMTree-2.ico"
+
 [Setup]
 AppId={{6C1F1D0B-9B0E-4C55-9C52-7D0B1B7A2E41}
 AppName=RAMTree
@@ -18,20 +20,24 @@ AppMutex=RAMTree.Running
 CloseApplications=yes
 RestartApplications=no
 SetupIconFile=AppIcon.ico
-UninstallDisplayIcon={app}\RAMTree.exe
+UninstallDisplayIcon={app}\{#IconName}
+; Tells Windows to reload icons. Otherwise it can keep showing the old one after an update.
+ChangesAssociations=yes
 WizardStyle=modern
 OutputDir={#Out}
 OutputBaseFilename=RAMTree-Setup
 
 [Files]
 Source: "{#Out}\RAMTree.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Windows remembers icons by file name, so give this a new name whenever the icon changes.
+Source: "AppIcon.ico"; DestDir: "{app}"; DestName: "{#IconName}"; Flags: ignoreversion
 
 [Tasks]
 Name: desktop; Description: "Add a shortcut to the desktop"; Flags: unchecked
 
 [Icons]
-Name: "{userprograms}\RAMTree"; Filename: "{app}\RAMTree.exe"
-Name: "{userdesktop}\RAMTree"; Filename: "{app}\RAMTree.exe"; Tasks: desktop
+Name: "{userprograms}\RAMTree"; Filename: "{app}\RAMTree.exe"; IconFilename: "{app}\{#IconName}"
+Name: "{userdesktop}\RAMTree"; Filename: "{app}\RAMTree.exe"; IconFilename: "{app}\{#IconName}"; Tasks: desktop
 
 [Registry]
 Root: HKCU; Subkey: "Software\RAMTree"; Flags: dontcreatekey uninsdeletekey

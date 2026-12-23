@@ -63,6 +63,8 @@ jobs:
           $env:RAMTREE_URL = "file:///$PWD/dist/RAMTree-Setup.exe" -replace '\\', '/'
           Get-Content -Raw install.ps1 | Invoke-Expression
           if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk")) { throw 'No Start menu shortcut' }
+          $icon = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk").IconLocation -replace ',\d+$'
+          if ((Get-FileHash $icon).Hash -ne (Get-FileHash windows\AppIcon.ico).Hash) { throw "The shortcut has the wrong icon: $icon" }
           foreach ($what in '--test', '--screenshots shots') {
             $p = Start-Process $exe $what -Wait -PassThru -RedirectStandardOutput log.txt
             Get-Content log.txt
