@@ -100,10 +100,13 @@ You need 64-bit Windows 11, or Windows 10 version 1903 or later.
 
 **To update:** close RAMTree, then do the same steps again.
 
-**To uninstall:** close RAMTree, then run this in PowerShell:
+**To uninstall:** run this in PowerShell. It closes RAMTree first, because Windows does not delete an app that is running:
 
 ```powershell
-Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\RAMTree", "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk"
+Stop-Process -Name RAMTree -Force -ErrorAction SilentlyContinue
+Start-Sleep 2
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\RAMTree"
+Remove-Item "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk"
 ```
 
 ### If something goes wrong
@@ -111,6 +114,7 @@ Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\RAMTree", "$([Environment]::Get
 | Message or problem | What to do |
 | --- | --- |
 | `RAMTree is running` | Quit RAMTree, then run the install line again. |
+| `Access to the path 'RAMTree.exe' is denied` | RAMTree is still running. End it in Task Manager, then try again. If it is not running, security software may be holding the file: restart the PC and try again. |
 | `404` or `Not Found` | There may be no [release](https://github.com/brandonchanfennimore/RamTree/releases) to download yet. You can [build it yourself](#build-it-yourself). |
 | `RAMTree needs .NET Framework 4.8` | Run Windows Update, then try again. |
 | A security warning, or the app is blocked | The apps are not signed with a paid certificate. Use the install line instead of downloading in a browser, which usually avoids the warning. Some work computers block unsigned apps either way. |

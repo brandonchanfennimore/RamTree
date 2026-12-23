@@ -45,7 +45,19 @@ jobs:
           $p = Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe" -PassThru
           Start-Sleep 8
           if ($p.HasExited) { throw 'The app did not stay open' }
-          Stop-Process $p
+          # Closing the window must end the process, or Windows will not let the file be updated or deleted.
+          if (-not $p.CloseMainWindow() -or -not $p.WaitForExit(10000)) { throw 'The app kept running after its window closed' }
+      - name: Uninstall while running
+        run: |
+          Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe"
+          Start-Sleep 5
+          # The uninstall steps exactly as the README gives them.
+          $readme = Get-Content -Raw README.md
+          $steps = [regex]::Match($readme, '(?s)```powershell\r?\n(Stop-Process.*?)```').Groups[1].Value
+          if (-not $steps) { throw 'No uninstall steps in README.md' }
+          Invoke-Expression $steps
+          if (Test-Path "$env:LOCALAPPDATA\Programs\RAMTree") { throw 'The app folder is still there' }
+          if (Test-Path "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk") { throw 'The shortcut is still there' }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: windows/RAMTree.exe, if-no-files-found: error }
       - uses: actions/upload-artifact@v4
