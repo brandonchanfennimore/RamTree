@@ -1,0 +1,64 @@
+# Builds and tests both apps. Pushing a tag such as v1.0 also publishes them as a release.
+name: Build
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) export VERSION="${GITHUB_REF_NAME#v}";; esac
+          ARCHS="arm64 x86_64" DEST="$PWD/out" ./build.sh
+          ditto -c -k --keepParent out/RAMTree.app RAMTree-mac.zip
+      - name: Test
+        run: |
+          python3 test_ramtree.py
+          RAMTREE_NO_OPEN=1 RAMTREE_URL="file://$PWD/RAMTree-mac.zip" sh install.sh
+          ~/Applications/RAMTree.app/Contents/MacOS/RAMTree --test
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: RAMTree-mac.zip, if-no-files-found: error }
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run: { shell: powershell }  # the version every Windows PC has
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: .\windows\build.ps1
+      - name: Test
+        run: |
+          $env:RAMTREE_NO_OPEN = '1'
+          $env:RAMTREE_URL = "file:///$PWD/windows/RAMTree.exe" -replace '\\', '/'
+          Get-Content -Raw install.ps1 | Invoke-Expression
+          if (-not (Test-Path "$([Environment]::GetFolderPath('Programs'))\RAMTree.lnk")) { throw 'No Start menu shortcut' }
+          foreach ($what in '--test', '--screenshots shots') {
+            $p = Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe" $what -Wait -PassThru -RedirectStandardOutput log.txt
+            Get-Content log.txt
+            if ($p.ExitCode) { throw "$what failed" }
+          }
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\RAMTree\RAMTree.exe" -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { throw 'The app did not stay open' }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: windows/RAMTree.exe, if-no-files-found: error }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-screenshots, path: shots, if-no-files-found: error }
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: files }
+      - run: gh release create "$GITHUB_REF_NAME" files/mac/RAMTree-mac.zip files/windows/RAMTree.exe --generate-notes --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
